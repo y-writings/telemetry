@@ -1,0 +1,375 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://github.com/y-writings/telemetry/schema/event.schema.json",
+	"title": "Telemetry event version 1",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"schema_version",
+		"event_id",
+		"event",
+		"timestamp",
+		"distinct_id",
+		"properties"
+	],
+	"properties": {
+		"schema_version": {
+			"const": 1
+		},
+		"event_id": {
+			"$ref": "#/$defs/uuid"
+		},
+		"event": {
+			"type": "string"
+		},
+		"timestamp": {
+			"type": "string",
+			"format": "date-time",
+			"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+		},
+		"distinct_id": {
+			"$ref": "#/$defs/label"
+		},
+		"properties": {
+			"type": "object"
+		}
+	},
+	"$defs": {
+		"label": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9_-]{0,63}$",
+			"not": {
+				"pattern": "[^a-z0-9_-]"
+			}
+		},
+		"version": {
+			"type": "string",
+			"pattern": "^[0-9][a-zA-Z0-9.+-]{0,63}$",
+			"not": {
+				"pattern": "[^a-zA-Z0-9.+-]"
+			}
+		},
+		"uuid": {
+			"type": "string",
+			"minLength": 36,
+			"maxLength": 36,
+			"pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+		},
+		"duration": {
+			"type": "integer",
+			"minimum": 0,
+			"maximum": 604800000
+		},
+		"exit_code": {
+			"type": "integer",
+			"minimum": 0,
+			"maximum": 255
+		},
+		"common_properties": {
+			"properties": {
+				"app_id": {
+					"$ref": "#/$defs/label"
+				},
+				"app_version": {
+					"$ref": "#/$defs/version"
+				},
+				"app_type": {
+					"enum": ["cli", "gui"]
+				},
+				"device_id": {
+					"$ref": "#/$defs/label"
+				},
+				"session_id": {
+					"$ref": "#/$defs/uuid"
+				}
+			},
+			"required": [
+				"app_id",
+				"app_version",
+				"app_type",
+				"device_id",
+				"session_id"
+			]
+		}
+	},
+	"oneOf": [
+		{
+			"properties": {
+				"event": {
+					"const": "command_started"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"command": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["command"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "command_completed"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"command": {
+							"$ref": "#/$defs/label"
+						},
+						"duration_ms": {
+							"$ref": "#/$defs/duration"
+						},
+						"exit_code": {
+							"$ref": "#/$defs/exit_code"
+						}
+					},
+					"required": ["command", "duration_ms", "exit_code"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "command_failed"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"command": {
+							"$ref": "#/$defs/label"
+						},
+						"duration_ms": {
+							"$ref": "#/$defs/duration"
+						},
+						"reason": {
+							"$ref": "#/$defs/label"
+						},
+						"exit_code": {
+							"$ref": "#/$defs/exit_code"
+						}
+					},
+					"required": ["command", "duration_ms", "reason", "exit_code"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "command_cancelled"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"command": {
+							"$ref": "#/$defs/label"
+						},
+						"duration_ms": {
+							"$ref": "#/$defs/duration"
+						}
+					},
+					"required": ["command", "duration_ms"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "invalid_argument"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"command": {
+							"$ref": "#/$defs/label"
+						},
+						"reason": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["command", "reason"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "help_viewed"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"command": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["command"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "option_used"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"command": {
+							"$ref": "#/$defs/label"
+						},
+						"option": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["command", "option"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "app_launched"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {},
+					"required": [],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "screen_viewed"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"screen": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["screen"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "button_clicked"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"button": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["button"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "shortcut_used"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"shortcut": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["shortcut"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "menu_item_selected"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"menu_item": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["menu_item"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "dialog_cancelled"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"dialog": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["dialog"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "setting_changed"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"setting": {
+							"$ref": "#/$defs/label"
+						}
+					},
+					"required": ["setting"],
+					"unevaluatedProperties": false
+				}
+			}
+		},
+		{
+			"properties": {
+				"event": {
+					"const": "workflow_completed"
+				},
+				"properties": {
+					"$ref": "#/$defs/common_properties",
+					"properties": {
+						"workflow": {
+							"$ref": "#/$defs/label"
+						},
+						"duration_ms": {
+							"$ref": "#/$defs/duration"
+						}
+					},
+					"required": ["workflow", "duration_ms"],
+					"unevaluatedProperties": false
+				}
+			}
+		}
+	]
+}

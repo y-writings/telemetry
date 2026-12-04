@@ -1,0 +1,17 @@
+{
+	"schema_version": 1,
+	"event_id": "550e8400-e29b-41d4-a716-446655440000",
+	"event": "command_completed",
+	"timestamp": "2026-12-04T09:27:00Z",
+	"distinct_id": "demo-person",
+	"properties": {
+		"app_id": "go-demo",
+		"app_version": "1.0.0",
+		"app_type": "cli",
+		"device_id": "demo-mac",
+		"session_id": "fe7117c3-a038-4dba-bd5c-f5f0fca67757",
+		"command": "search",
+		"duration_ms": 120,
+		"exit_code": 0
+	}
+}

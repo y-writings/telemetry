@@ -1,0 +1,13 @@
+{
+	"enabled": true,
+	"posthog_region": "us",
+	"distinct_id": "demo-person",
+	"device_id": "demo-mac",
+	"max_events": 10000,
+	"retention_days": 7,
+	"apps": {
+		"go-demo": { "type": "cli", "labels": { "command": ["search"] } },
+		"python-demo": { "type": "cli", "labels": { "command": ["search"] } },
+		"swift-demo": { "type": "gui", "labels": { "screen": ["home"] } }
+	}
+}
