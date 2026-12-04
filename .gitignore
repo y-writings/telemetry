@@ -3,3 +3,9 @@
 .gh
 .opencode/plugins/entire.ts
 # end driftline
+
+__pycache__/
+*.egg-info/
+.venv/
+.build/
+.DS_Store
