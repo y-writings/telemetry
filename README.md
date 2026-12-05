@@ -38,6 +38,20 @@ SQL
 
 ## 導入と運用
 
+### SwiftPM
+
+Swift アプリの `Package.swift` でリポジトリを依存に追加します。
+
+```swift
+.package(url: "https://github.com/y-writings/telemetry.git", branch: "main")
+```
+
+対象ターゲットの `dependencies` に `.product(name: "Telemetry", package: "telemetry")`
+を追加し、アプリから `import Telemetry` を使います。再現性が必要なビルドでは、
+検証済みのタグかコミット SHA に固定します。既存のローカルパッケージ `sdk/swift` も利用できます。
+
+### 運用ガイド
+
 - [Collector の設計、launchd 設定、PostHog 疎通確認](docs/architecture.md)
 - [イベント命名・属性・バージョン比較の設計](docs/event-design.md)
 - [プライバシーと停止時の手順](docs/privacy.md)
