@@ -24,10 +24,10 @@ const comment = {
   },
 };
 
-function matches(expression, github) {
+function matches(expression, github, vars = {}) {
   const { tokens } = new Lexer(expression).lex();
-  const condition = new Parser(tokens, ["github"], []).parse();
-  const context = JSON.parse(JSON.stringify({ github }), data.reviver);
+  const condition = new Parser(tokens, ["github", "vars"], []).parse();
+  const context = JSON.parse(JSON.stringify({ github, vars }), data.reviver);
   return new Evaluator(condition, context).evaluate().coerceString() === "true";
 }
 
@@ -91,8 +91,16 @@ test("only same-repository PRs may use the app or update checkpoints", () => {
       event_name: "pull_request", repository: "owner/repo",
       event: { pull_request: { head: { repo: { full_name: "owner/repo" } } } },
     };
-    assert.equal(matches(file.jobs[job].if, github), true);
+    const configured = { PR_APPROVER_APP_ID: "123" };
+    assert.equal(matches(file.jobs[job].if, github, configured), true);
+    if (file === workflow) {
+      // Both token issuance and approval are inside this job.
+      assert.equal(matches(file.jobs[job].if, github), false);
+      assert.equal(matches(file.jobs[job].if, github, { PR_APPROVER_APP_ID: "" }), false);
+    } else {
+      assert.equal(matches(file.jobs[job].if, github), true);
+    }
     github.event.pull_request.head.repo.full_name = "fork/repo";
-    assert.equal(matches(file.jobs[job].if, github), false);
+    assert.equal(matches(file.jobs[job].if, github, configured), false);
   }
 });
