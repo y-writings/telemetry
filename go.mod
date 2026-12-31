@@ -1,4 +1,4 @@
-module github.com/y-writings/telemetry
+module github.com/yororaji/telemetry
 
 go 1.26.0
 

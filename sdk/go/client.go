@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/y-writings/telemetry/schema"
+	"github.com/yororaji/telemetry/schema"
 )
 
 const timeout = 150 * time.Millisecond

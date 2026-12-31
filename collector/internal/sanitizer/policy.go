@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/y-writings/telemetry/schema"
+	"github.com/yororaji/telemetry/schema"
 )
 
 type Policy struct {

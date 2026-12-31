@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/mattn/go-sqlite3"
-	"github.com/y-writings/telemetry/schema"
+	"github.com/yororaji/telemetry/schema"
 )
 
 const BatchSize = 50

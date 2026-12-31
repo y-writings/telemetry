@@ -43,7 +43,7 @@ SQL
 Swift アプリの `Package.swift` でリポジトリを依存に追加します。
 
 ```swift
-.package(url: "https://github.com/y-writings/telemetry.git", branch: "main")
+.package(url: "https://github.com/yororaji/telemetry.git", branch: "main")
 ```
 
 対象ターゲットの `dependencies` に `.product(name: "Telemetry", package: "telemetry")`

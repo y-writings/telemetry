@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/y-writings/telemetry/collector/internal/queue"
+	"github.com/yororaji/telemetry/collector/internal/queue"
 )
 
 const (
