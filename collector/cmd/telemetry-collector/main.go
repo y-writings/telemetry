@@ -17,11 +17,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/y-writings/telemetry/collector/internal/exporters/posthog"
-	"github.com/y-writings/telemetry/collector/internal/queue"
-	"github.com/y-writings/telemetry/collector/internal/receiver"
-	"github.com/y-writings/telemetry/collector/internal/sanitizer"
-	"github.com/y-writings/telemetry/schema"
+	"github.com/yororaji/telemetry/collector/internal/exporters/posthog"
+	"github.com/yororaji/telemetry/collector/internal/queue"
+	"github.com/yororaji/telemetry/collector/internal/receiver"
+	"github.com/yororaji/telemetry/collector/internal/sanitizer"
+	"github.com/yororaji/telemetry/schema"
 )
 
 type settings struct {

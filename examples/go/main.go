@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	telemetry "github.com/y-writings/telemetry/sdk/go"
+	telemetry "github.com/yororaji/telemetry/sdk/go"
 )
 
 func main() {

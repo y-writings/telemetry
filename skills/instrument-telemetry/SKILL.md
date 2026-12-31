@@ -10,7 +10,7 @@ description: Add explicit, privacy-preserving telemetry to a Go or Python CLI or
 2. 安定したアプリ ID、リリースのバージョン、アプリ種別を決める。端末 ID と
    distinct ID は運用者が設定する仮名を使う。カスタムラベルは
    [設定例](../../config/collector.example.json)の形式でアプリごとに登録する。
-3. Go は `github.com/y-writings/telemetry/sdk/go`、Python は `pip install ./sdk/python`
+3. Go は `github.com/yororaji/telemetry/sdk/go`、Python は `pip install ./sdk/python`
    で導入して `from telemetry_sdk import Client`、Swift は
    [SwiftPM でリポジトリを依存に追加](../../README.md#swiftpm)し、`import Telemetry` を使う。
    [Go](../../examples/go/main.go)、[Python](../../examples/python/demo.py)、

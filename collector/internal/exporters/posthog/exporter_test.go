@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/y-writings/telemetry/collector/internal/queue"
-	"github.com/y-writings/telemetry/schema"
+	"github.com/yororaji/telemetry/collector/internal/queue"
+	"github.com/yororaji/telemetry/schema"
 )
 
 func TestSendHandlesPerEventOutcomes(t *testing.T) {

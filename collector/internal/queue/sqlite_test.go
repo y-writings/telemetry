@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/y-writings/telemetry/schema"
+	"github.com/yororaji/telemetry/schema"
 )
 
 func fixture(t *testing.T) schema.Event {
