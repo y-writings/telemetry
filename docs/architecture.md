@@ -77,7 +77,7 @@ plutil -replace ProgramArguments.4 -string "$install_dir/pending.sqlite" "$agent
 plutil -replace ProgramArguments.6 -string "$config_dir/posthog-token" "$agent"
 plutil -lint "$agent"
 launchctl bootstrap "gui/$(id -u)" "$agent"
-launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
+launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null
 ```
 
 稼働中の設定を変更した場合は、`launchctl bootout "gui/$(id -u)" "$agent"` と
@@ -96,7 +96,10 @@ launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
    mise run migrate-token
    ```
 
-3. 移行後に下記の確認を行い、更新した WindowNest を再ビルド・再インストールして起動します。
+3. 新旧どちらにもトークンと設定がない場合は、終了コード 0 で `SKIP` と表示されます。
+   新規インストールの手順に進んでください。移行済みの場合も `SKIP` で終了し、
+   サービスには触れません。
+4. 移行後に下記の確認を行い、更新した WindowNest を再ビルド・再インストールして起動します。
    Collector は再インストール不要です。両者とも旧設定へのフォールバックはありません。
 
 タスク名は従来と同じです。`~/Library/Application Support/telemetry/` から
@@ -108,6 +111,7 @@ launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
 
 ロード状態は移行前後で同じことを確認します。終了コード 0 はロード済み、
 113 は未ロードです。それ以外は状態を確認できていません。
+その場合は末尾の `2>&1` を外して再実行し、エラーを手元で確認してください。
 
 ```sh
 launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1

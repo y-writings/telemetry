@@ -30,7 +30,7 @@ class Control:
         if args[0] == "bootstrap":
             if self.fail_start:
                 self.fail_start -= 1
-                return False
+                raise m.MigrationError("bootstrap failed")
             self.loaded = True
             return True
         raise AssertionError(args)
@@ -72,8 +72,64 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual([x[0] for x in control.calls], ["print", "print", "bootout", "bootstrap"])
         self.assertTrue(control.loaded)
         control.calls.clear()
+        self.old.parent.chmod(0o777)
+        with patch.object(Path, "chmod", side_effect=AssertionError):
+            self.assertIn("SKIP:", m.migrate(self.home, control))
+        self.assertFalse(control.calls)
+
+    def test_empty_install_ignores_unrelated_paths(self):
+        self.old.unlink()
+        self.config.unlink()
+        self.agent.write_bytes(b"unrelated")
+        (self.home / ".config").symlink_to(self.home / "missing")
+        control = Control()
+        self.assertIn("SKIP:", m.migrate(self.home, control))
+        self.assertFalse(control.calls)
+        self.assertFalse(self.new.parent.exists())
+
+    def test_completed_files_still_repair_stale_agent(self):
+        self.new.parent.mkdir(parents=True)
+        self.old.rename(self.new)
+        self.config.rename(self.target)
+        control = Control()
         m.migrate(self.home, control)
-        self.assertEqual([x[0] for x in control.calls], ["print", "print"])
+        args = plistlib.loads(self.agent.read_bytes())["ProgramArguments"]
+        self.assertEqual((args[2], args[6]), (str(self.target), str(self.new)))
+        self.assertTrue(control.loaded)
+        self.assertEqual([x[0] for x in control.calls], ["print", "print", "bootout", "bootstrap"])
+
+    def test_missing_plist_blocks_removal_for_loaded_service(self):
+        self.agent.unlink()
+        with self.assertRaisesRegex(m.MigrationError, "loaded"):
+            m.migrate(self.home, Control())
+        self.assertTrue(self.old.exists())
+        self.assertFalse(self.new.exists())
+
+    def test_token_over_collector_limit_stops_before_reload(self):
+        self.old.write_bytes(b"x" * 4097)
+        control = Control()
+        with self.assertRaisesRegex(m.MigrationError, "4096"):
+            m.migrate(self.home, control)
+        self.assertFalse(control.calls)
+
+    def test_files_at_destination_can_be_secured_without_launchctl(self):
+        self.agent.unlink()
+        self.new.parent.mkdir(parents=True)
+        self.old.rename(self.new)
+        self.config.rename(self.target)
+        control = Control(loaded=False)
+        m.migrate(self.home, control)
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(control.calls)
+
+    def test_source_checkout_and_linked_plist_backup_are_preserved(self):
+        (self.old.parent / ".git").mkdir()
+        backup = self.home / "backup.plist"
+        os.link(self.agent, backup)
+        original = backup.read_bytes()
+        m.migrate(self.home, Control())
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertNotEqual(self.agent.read_bytes(), original)
 
     def test_stopped_service_stays_stopped(self):
         control = Control(loaded=False)
@@ -278,8 +334,46 @@ class MigrationTests(unittest.TestCase):
             m.migrate(self.home, Control())
         self.assertFalse(self.new.exists())
 
+    def test_launchctl_failures_keep_diagnostics_and_status(self):
+        for operation, args in (("print", ("gui/1",)), ("bootout", ("service",)),
+                                ("bootstrap", ("gui/1", "agent"))):
+            with self.subTest(operation=operation):
+                result = SimpleNamespace(returncode=5, stderr=b"Input/output error: check service settings\n")
+                with patch.object(m.subprocess, "run", return_value=result) as run, self.assertRaises(m.MigrationError) as caught:
+                    m.launchctl(operation, *args)
+                self.assertEqual(run.call_args.kwargs["stdout"], m.subprocess.DEVNULL)
+                self.assertEqual(run.call_args.kwargs["stderr"], m.subprocess.PIPE)
+                self.assertIn("Input/output error: check service settings", str(caught.exception))
+                self.assertIn(operation, str(caught.exception))
+                self.assertEqual(caught.exception.status, 5)
+
+    def test_launchctl_start_failure_reports_os_error(self):
+        with patch.object(m.subprocess, "run", side_effect=PermissionError("Permission denied")):
+            with self.assertRaisesRegex(m.MigrationError, "launchctl print: Permission denied"):
+                m.migrate(self.home)
+        self.assertFalse(self.new.exists())
+
+    def test_only_missing_service_is_quiet(self):
+        result = SimpleNamespace(returncode=113, stderr=b"Could not find service")
+        with patch.object(m.subprocess, "run", return_value=result):
+            self.assertFalse(m.launchctl("print", "gui/1/" + m.LABEL))
+            with self.assertRaisesRegex(m.MigrationError, "113"):
+                m.launchctl("print", "gui/1")
+
+    def test_rollback_preserves_both_launchctl_failures(self):
+        results = [SimpleNamespace(returncode=code, stderr=message) for code, message in (
+            (0, b""), (0, b""), (0, b""), (5, b"Bootstrap failed: 5: Input/output error"),
+            (113, b"Could not find service"), (13, b"Permission denied"))]
+        with patch.object(m.subprocess, "run", side_effect=results), self.assertRaises(m.MigrationError) as caught:
+            m.migrate(self.home)
+        self.assertEqual(caught.exception.status, 5)
+        self.assertIn("Input/output error", str(caught.exception))
+        self.assertIn("Permission denied", str(caught.exception))
+        self.assertIn("rollback could not finish", str(caught.exception))
+        self.assertTrue(self.old.exists() and self.new.exists())
+
     def test_uncertain_launchctl_state_stops_before_staging(self):
-        results = [SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)]
+        results = [SimpleNamespace(returncode=0), SimpleNamespace(returncode=1, stderr=b"")]
         with patch.object(m.subprocess, "run", side_effect=results), self.assertRaises(m.MigrationError):
             m.migrate(self.home)
         self.assertFalse(self.new.exists())

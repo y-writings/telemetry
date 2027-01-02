@@ -15,7 +15,18 @@ LABEL = "com.y-writings.telemetry"
 
 
 class MigrationError(Exception):
-    pass
+    def __init__(self, message, status=1):
+        super().__init__(message)
+        self.status = status
+
+
+def present(path):
+    # A dangling link is a conflict. Only a missing path means no work.
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def inspect_path(path, directory=False):
@@ -24,14 +35,12 @@ def inspect_path(path, directory=False):
     except FileNotFoundError:
         return None
     if stat.S_ISLNK(info.st_mode):
-        raise MigrationError("Paths must not contain symlink aliases.")
+        raise MigrationError("Replace symlink aliases with direct paths before migrating.")
     if info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise MigrationError("Check ownership and group/other write permissions.")
     if directory:
         if not stat.S_ISDIR(info.st_mode):
             raise MigrationError("Expected a directory without symlink aliases.")
-        if os.path.lexists(path / ".git"):
-            raise MigrationError("Do not migrate files inside a Git checkout.")
     elif not stat.S_ISREG(info.st_mode) or not info.st_size:
         raise MigrationError("Expected a nonempty regular file without symlinks.")
     return info
@@ -71,28 +80,48 @@ class Move:
             self.new.chmod(stat.S_IMODE(self.target.st_mode))
 
 
-def plan(old, new, name):
-    source, target = inspect_path(old), inspect_path(new)
+def plan(old, new, name, has_source):
+    source = inspect_path(old) if has_source else None
+    target = inspect_path(new)
     if not source and not target:
-        raise MigrationError(f"No existing {name}; follow the new installation procedure.")
+        raise MigrationError(f"No existing {name}; restore it from backup or finish installation.")
     # Allow a link pair left by an interrupted migration, but no unrelated aliases.
     shared = source and target and os.path.samestat(source, target)
     for info in (source, target):
         if info and info.st_nlink != (2 if shared else 1):
-            raise MigrationError(f"Unexpected hard link to the {name}.")
+            raise MigrationError(f"Restore a private copy of the {name} without unrelated hard links.")
         if info and name == "token" and info.st_size > 4096:
-            raise MigrationError("Token exceeds the Collector size limit.")
+            raise MigrationError("Restore a valid token within the Collector limit of 4096 bytes.")
     if source and target and not shared and old.read_bytes() != new.read_bytes():
-        raise MigrationError(f"Both {name} files exist and differ; neither was changed.")
+        raise MigrationError(f"Both {name} files exist and differ; compare backups and keep the correct version.")
     return Move(old, new, source, target)
 
 
-def launchctl(*args):
-    code = subprocess.run(["/bin/launchctl", *args], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-    if args[0] == "print" and code not in (0, 113):
-        raise MigrationError("Cannot determine the launchd service state.")
-    return code == 0
+def launchctl(operation, target, *args):
+    # print can dump service arguments and environment. Keep only diagnostics.
+    try:
+        result = subprocess.run(["/bin/launchctl", operation, target, *args],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError as error:
+        raise MigrationError(f"Cannot run launchctl {operation}: {error}. Check access to /bin/launchctl.") from None
+    code = result.returncode
+    if code == 0:
+        return True
+    service_probe = operation == "print" and target.endswith("/" + LABEL)
+    if service_probe and code == 113:
+        return False
+
+    if operation == "print" and not service_probe:
+        action = "Sign in to the owner's GUI session before retrying."
+    elif operation == "bootstrap":
+        action = "Check the Collector plist with plutil and verify the service state."
+    else:
+        action = "Check the Collector state with launchctl print before retrying."
+    detail = result.stderr.decode(errors="replace").rstrip()
+    message = f"launchctl {operation} failed (status {code}). {action}"
+    if detail:
+        message += "\n" + detail
+    raise MigrationError(message, code if code > 0 else 128 - code)
 
 
 def replace_plist(path, contents, mode):
@@ -111,21 +140,24 @@ def agent_update(agent, moves):
     info = inspect_path(agent)
     if not info:
         return None
-    if info.st_nlink != 1:
-        raise MigrationError("Unexpected hard link to the LaunchAgent.")
     original = agent.read_bytes()
-    settings = plistlib.loads(original)
+    try:
+        settings = plistlib.loads(original)
+    except Exception:
+        raise MigrationError("Repair the installed LaunchAgent with plutil before retrying.") from None
+    if not isinstance(settings, dict):
+        raise MigrationError("Restore the installed Collector LaunchAgent plist.")
     args = settings.get("ProgramArguments", [])
     if settings.get("Label") != LABEL or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise MigrationError("Unexpected LaunchAgent settings.")
+        raise MigrationError("Restore the Collector label and ProgramArguments in the LaunchAgent.")
     changed = False
     for flag, name, move in zip(("--token-file", "--config"), ("token", "config"), moves):
         flags = [a for a in args if a.split("=", 1)[0].lstrip("-") == flag[2:]]
         if flags != [flag]:
-            raise MigrationError(f"Expected one {flag} argument.")
+            raise MigrationError(f"Set exactly one {flag} argument in the LaunchAgent.")
         index = args.index(flag) + 1
         if index >= len(args) or args[index] not in (str(move.old), str(move.new)):
-            raise MigrationError(f"Installed LaunchAgent has a custom {name} path; no files changed.")
+            raise MigrationError(f"Installed LaunchAgent has a custom {name} path; restore the standard argument.")
         if args[index] == str(move.old):
             changed = True
             args[index] = str(move.new)
@@ -141,43 +173,57 @@ def migrate(home, control=launchctl):
     old = home / "Library/Application Support/telemetry"
     new = home / ".config/yororaji/telemetry"
     agent = home / "Library/LaunchAgents" / f"{LABEL}.plist"
-    inspect_path(home, directory=True)
-    for parent in (old, new, agent.parent):
+    files = (("posthog-token", "token"), ("collector.json", "config"))
+    has_source = any(present(old / filename) for filename, _ in files)
+    if not has_source and not any(present(new / filename) for filename, _ in files):
+        return "SKIP: no token or config to migrate."
+
+    def check_parents(parent, *, destination=False):
         current = home
-        for part in parent.relative_to(home).parts:
+        for part in ("", *parent.relative_to(home).parts):
             current /= part
-            inspect_path(current, directory=True)
-    if old.exists() and new.exists() and old.samefile(new):
-        raise MigrationError("The source and destination directories are aliases.")
-    moves = [plan(old / filename, new / filename, name)
-             for filename, name in (("posthog-token", "token"), ("collector.json", "config"))]
-    update = agent_update(agent, moves)
+            info = inspect_path(current, directory=True)
+            if destination and present(current / ".git"):
+                raise MigrationError("Move the destination outside the Git checkout before migrating.")
+        return info
+
+    if has_source:
+        check_parents(old)
+    directory = check_parents(new, destination=has_source)
+    if has_source and directory and old.samefile(new):
+        raise MigrationError("Separate the aliased source and destination directories.")
+    moves = [plan(old / filename, new / filename, name, has_source) for filename, name in files]
+    update = None
+    if present(agent):
+        check_parents(agent.parent)
+        update = agent_update(agent, moves)
+    rewrite = update and update[0] != update[1]
     domain = f"gui/{os.getuid()}"
     service = f"{domain}/{LABEL}"
-    if not control("print", domain):
-        raise MigrationError("Cannot inspect the current GUI launchd domain.")
-    loaded = control("print", service)
-    if loaded and not update:
-        raise MigrationError("The service is loaded but its expected LaunchAgent plist is missing.")
+    loaded = False
+    if has_source or rewrite:
+        control("print", domain)
+        loaded = control("print", service)
+        if loaded and not update:
+            raise MigrationError("Collector is loaded; restore its missing LaunchAgent plist first.")
+    elif (stat.S_IMODE(directory.st_mode) == 0o700
+          and all(stat.S_IMODE(move.target.st_mode) == 0o600 for move in moves)):
+        return "SKIP: token and config already migrated."
 
     stopped = changed = False
-    directory = inspect_path(new, directory=True)
     try:
         new.mkdir(mode=0o700, parents=True, exist_ok=True)
         new.chmod(0o700)
         for move in moves:
             move.stage()
-        if not any(move.source for move in moves) and (not update or update[0] == update[1]):
-            return "Token and config already at the standard paths."
         if loaded:
-            if not control("bootout", service):
-                raise MigrationError("Could not stop the loaded Collector.")
+            control("bootout", service)
             stopped = True
-        if update and update[0] != update[1]:
+        if rewrite:
             replace_plist(agent, update[1], update[2])
             changed = True
-        if stopped and not control("bootstrap", domain, str(agent)):
-            raise MigrationError("Could not reload the Collector.")
+        if stopped:
+            control("bootstrap", domain, str(agent))
         for move in moves:
             if move.source:
                 if (not os.path.samestat(move.source, move.old.lstat())
@@ -186,24 +232,33 @@ def migrate(home, control=launchctl):
                     raise MigrationError("Files changed during migration; check both locations.")
                 move.old.unlink()
                 move.removed = True
-    except (OSError, MigrationError, KeyboardInterrupt):
+    except (OSError, MigrationError, KeyboardInterrupt) as failure:
         try:
-            if stopped and control("print", service) and not control("bootout", service):
-                raise MigrationError("Could not unload the failed service.")
+            if stopped and control("print", service):
+                control("bootout", service)
             for move in moves:
                 move.restore_source()
             if changed:
                 replace_plist(agent, update[0], update[2])
-            if stopped and not control("bootstrap", domain, str(agent)):
-                raise MigrationError("Could not restore the previous service.")
+            if stopped:
+                control("bootstrap", domain, str(agent))
             for move in moves:
                 if move.created and os.path.samestat(move.source, move.new.lstat()):
                     move.new.unlink()
             if directory:
                 new.chmod(stat.S_IMODE(directory.st_mode))
-        except (OSError, MigrationError):
-            raise MigrationError("Migration stopped and rollback could not finish; retain files for recovery.") from None
+        except (OSError, MigrationError) as rollback:
+            message = "Migration stopped and rollback could not finish; keep both copies and restore the plist and service state."
+            status = 1
+            if isinstance(failure, MigrationError):
+                message += f"\nMigration: {failure}"
+                status = failure.status
+            if isinstance(rollback, MigrationError):
+                message += f"\nRollback: {rollback}"
+            raise MigrationError(message, status) from None
         raise
+    if not has_source and not rewrite:
+        return "PASS: restored private permissions for the token and config."
     return "Token and config migrated; LaunchAgent updated where installed."
 
 
@@ -219,7 +274,7 @@ def main():
         print(migrate(home))
     except MigrationError as error:
         print(f"STOP: {error}", file=sys.stderr)
-        return 1
+        return error.status
     except (Exception, KeyboardInterrupt):  # Parser and OS errors can include private input.
         print("STOP: could not complete local migration; check file ownership, paths and LaunchAgent.", file=sys.stderr)
         return 1

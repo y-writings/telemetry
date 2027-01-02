@@ -4,3 +4,4 @@
 [tasks.migrate-token]
 description = "Migrate the installed Collector token and config to the standard private directory"
 run = "python3 -I deploy/launchd/migrate-token.py"
+quiet = true
