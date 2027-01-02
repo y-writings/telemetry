@@ -15,7 +15,9 @@ LABEL = "com.y-writings.telemetry"
 
 
 class MigrationError(Exception):
-    pass
+    def __init__(self, message, status=1):
+        super().__init__(message)
+        self.status = status
 
 
 def present(path):
@@ -95,12 +97,31 @@ def plan(old, new, name, has_source):
     return Move(old, new, source, target)
 
 
-def launchctl(*args):
-    code = subprocess.run(["/bin/launchctl", *args], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-    if args[0] == "print" and code not in (0, 113):
-        raise MigrationError("Check the Collector state with launchctl print before retrying.")
-    return code == 0
+def launchctl(operation, target, *args):
+    # print can dump service arguments and environment. Keep only diagnostics.
+    try:
+        result = subprocess.run(["/bin/launchctl", operation, target, *args],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError as error:
+        raise MigrationError(f"Cannot run launchctl {operation}: {error}. Check access to /bin/launchctl.") from None
+    code = result.returncode
+    if code == 0:
+        return True
+    service_probe = operation == "print" and target.endswith("/" + LABEL)
+    if service_probe and code == 113:
+        return False
+
+    if operation == "print" and not service_probe:
+        action = "Sign in to the owner's GUI session before retrying."
+    elif operation == "bootstrap":
+        action = "Check the Collector plist with plutil and verify the service state."
+    else:
+        action = "Check the Collector state with launchctl print before retrying."
+    detail = result.stderr.decode(errors="replace").rstrip()
+    message = f"launchctl {operation} failed (status {code}). {action}"
+    if detail:
+        message += "\n" + detail
+    raise MigrationError(message, code if code > 0 else 128 - code)
 
 
 def replace_plist(path, contents, mode):
@@ -181,8 +202,7 @@ def migrate(home, control=launchctl):
     service = f"{domain}/{LABEL}"
     loaded = False
     if has_source or rewrite:
-        if not control("print", domain):
-            raise MigrationError("Sign in to the owner's GUI session before migrating.")
+        control("print", domain)
         loaded = control("print", service)
         if loaded and not update:
             raise MigrationError("Collector is loaded; restore its missing LaunchAgent plist first.")
@@ -197,14 +217,13 @@ def migrate(home, control=launchctl):
         for move in moves:
             move.stage()
         if loaded:
-            if not control("bootout", service):
-                raise MigrationError("Could not stop the Collector; check launchctl print before retrying.")
+            control("bootout", service)
             stopped = True
         if rewrite:
             replace_plist(agent, update[1], update[2])
             changed = True
-        if stopped and not control("bootstrap", domain, str(agent)):
-            raise MigrationError("Could not reload the Collector; verify its plist and launchctl state.")
+        if stopped:
+            control("bootstrap", domain, str(agent))
         for move in moves:
             if move.source:
                 if (not os.path.samestat(move.source, move.old.lstat())
@@ -213,23 +232,30 @@ def migrate(home, control=launchctl):
                     raise MigrationError("Files changed during migration; check both locations.")
                 move.old.unlink()
                 move.removed = True
-    except (OSError, MigrationError, KeyboardInterrupt):
+    except (OSError, MigrationError, KeyboardInterrupt) as failure:
         try:
-            if stopped and control("print", service) and not control("bootout", service):
-                raise MigrationError("Could not unload the failed service.")
+            if stopped and control("print", service):
+                control("bootout", service)
             for move in moves:
                 move.restore_source()
             if changed:
                 replace_plist(agent, update[0], update[2])
-            if stopped and not control("bootstrap", domain, str(agent)):
-                raise MigrationError("Could not restore the previous service.")
+            if stopped:
+                control("bootstrap", domain, str(agent))
             for move in moves:
                 if move.created and os.path.samestat(move.source, move.new.lstat()):
                     move.new.unlink()
             if directory:
                 new.chmod(stat.S_IMODE(directory.st_mode))
-        except (OSError, MigrationError):
-            raise MigrationError("Migration stopped and rollback could not finish; keep both copies and restore the plist and service state.") from None
+        except (OSError, MigrationError) as rollback:
+            message = "Migration stopped and rollback could not finish; keep both copies and restore the plist and service state."
+            status = 1
+            if isinstance(failure, MigrationError):
+                message += f"\nMigration: {failure}"
+                status = failure.status
+            if isinstance(rollback, MigrationError):
+                message += f"\nRollback: {rollback}"
+            raise MigrationError(message, status) from None
         raise
     if not has_source and not rewrite:
         return "PASS: restored private permissions for the token and config."
@@ -248,7 +274,7 @@ def main():
         print(migrate(home))
     except MigrationError as error:
         print(f"STOP: {error}", file=sys.stderr)
-        return 1
+        return error.status
     except (Exception, KeyboardInterrupt):  # Parser and OS errors can include private input.
         print("STOP: could not complete local migration; check file ownership, paths and LaunchAgent.", file=sys.stderr)
         return 1

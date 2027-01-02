@@ -30,7 +30,7 @@ class Control:
         if args[0] == "bootstrap":
             if self.fail_start:
                 self.fail_start -= 1
-                return False
+                raise m.MigrationError("bootstrap failed")
             self.loaded = True
             return True
         raise AssertionError(args)
@@ -334,8 +334,46 @@ class MigrationTests(unittest.TestCase):
             m.migrate(self.home, Control())
         self.assertFalse(self.new.exists())
 
+    def test_launchctl_failures_keep_diagnostics_and_status(self):
+        for operation, args in (("print", ("gui/1",)), ("bootout", ("service",)),
+                                ("bootstrap", ("gui/1", "agent"))):
+            with self.subTest(operation=operation):
+                result = SimpleNamespace(returncode=5, stderr=b"Input/output error: check service settings\n")
+                with patch.object(m.subprocess, "run", return_value=result) as run, self.assertRaises(m.MigrationError) as caught:
+                    m.launchctl(operation, *args)
+                self.assertEqual(run.call_args.kwargs["stdout"], m.subprocess.DEVNULL)
+                self.assertEqual(run.call_args.kwargs["stderr"], m.subprocess.PIPE)
+                self.assertIn("Input/output error: check service settings", str(caught.exception))
+                self.assertIn(operation, str(caught.exception))
+                self.assertEqual(caught.exception.status, 5)
+
+    def test_launchctl_start_failure_reports_os_error(self):
+        with patch.object(m.subprocess, "run", side_effect=PermissionError("Permission denied")):
+            with self.assertRaisesRegex(m.MigrationError, "launchctl print: Permission denied"):
+                m.migrate(self.home)
+        self.assertFalse(self.new.exists())
+
+    def test_only_missing_service_is_quiet(self):
+        result = SimpleNamespace(returncode=113, stderr=b"Could not find service")
+        with patch.object(m.subprocess, "run", return_value=result):
+            self.assertFalse(m.launchctl("print", "gui/1/" + m.LABEL))
+            with self.assertRaisesRegex(m.MigrationError, "113"):
+                m.launchctl("print", "gui/1")
+
+    def test_rollback_preserves_both_launchctl_failures(self):
+        results = [SimpleNamespace(returncode=code, stderr=message) for code, message in (
+            (0, b""), (0, b""), (0, b""), (5, b"Bootstrap failed: 5: Input/output error"),
+            (113, b"Could not find service"), (13, b"Permission denied"))]
+        with patch.object(m.subprocess, "run", side_effect=results), self.assertRaises(m.MigrationError) as caught:
+            m.migrate(self.home)
+        self.assertEqual(caught.exception.status, 5)
+        self.assertIn("Input/output error", str(caught.exception))
+        self.assertIn("Permission denied", str(caught.exception))
+        self.assertIn("rollback could not finish", str(caught.exception))
+        self.assertTrue(self.old.exists() and self.new.exists())
+
     def test_uncertain_launchctl_state_stops_before_staging(self):
-        results = [SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)]
+        results = [SimpleNamespace(returncode=0), SimpleNamespace(returncode=1, stderr=b"")]
         with patch.object(m.subprocess, "run", side_effect=results), self.assertRaises(m.MigrationError):
             m.migrate(self.home)
         self.assertFalse(self.new.exists())

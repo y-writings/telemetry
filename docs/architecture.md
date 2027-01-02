@@ -77,7 +77,7 @@ plutil -replace ProgramArguments.4 -string "$install_dir/pending.sqlite" "$agent
 plutil -replace ProgramArguments.6 -string "$config_dir/posthog-token" "$agent"
 plutil -lint "$agent"
 launchctl bootstrap "gui/$(id -u)" "$agent"
-launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
+launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null
 ```
 
 稼働中の設定を変更した場合は、`launchctl bootout "gui/$(id -u)" "$agent"` と
@@ -111,6 +111,7 @@ launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
 
 ロード状態は移行前後で同じことを確認します。終了コード 0 はロード済み、
 113 は未ロードです。それ以外は状態を確認できていません。
+その場合は末尾の `2>&1` を外して再実行し、エラーを手元で確認してください。
 
 ```sh
 launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
