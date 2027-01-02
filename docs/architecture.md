@@ -41,6 +41,8 @@ PostHog の集計側の詳細は[重複排除](https://posthog.com/docs/data/eve
 
 ## macOS の LaunchAgent
 
+既存環境では新規設置の前に[移行手順](#既存環境の移行)を確認してください。
+
 PostHog Cloud で Product Analytics プロジェクトを用意し、
 US/EU に合わせて `posthog_region` を指定します。Product Analytics の
 現行 Free 枠は月 100 万件です。最新枠は [PostHog の料金表](https://posthog.com/pricing)
@@ -48,33 +50,34 @@ US/EU に合わせて `posthog_region` を指定します。Product Analytics �
 
 ```sh
 install_dir="$HOME/Library/Application Support/telemetry"
-token_dir="$HOME/.config/yororaji/telemetry"
+config_dir="$HOME/.config/yororaji/telemetry"
 agent="$HOME/Library/LaunchAgents/com.y-writings.telemetry.plist"
 umask 077
-mkdir -p "$install_dir" "$token_dir" "$HOME/Library/LaunchAgents"
-chmod 700 "$token_dir"
+mkdir -p "$install_dir" "$config_dir" "$HOME/Library/LaunchAgents"
+chmod 700 "$config_dir"
 go build -o "$install_dir/telemetry-collector" ./collector/cmd/telemetry-collector
-cp -n config/collector.example.json "$install_dir/collector.json"
-touch "$token_dir/posthog-token"
-chmod 600 "$token_dir/posthog-token"
-open -t "$install_dir/collector.json"
-open -t "$token_dir/posthog-token"
+cp -n config/collector.example.json "$config_dir/collector.json"
+touch "$config_dir/posthog-token"
+chmod 600 "$config_dir/posthog-token" "$config_dir/collector.json"
+open -t "$config_dir/collector.json"
+open -t "$config_dir/posthog-token"
 ```
 
 設定で使用するアプリとラベル、端末 ID を登録します。トークンの標準配置は
-`~/.config/yororaji/telemetry/posthog-token` です。Git 管理する `infra-config-private` には置きません。
+`~/.config/yororaji/telemetry/posthog-token` です。
+Git 管理する `infra-config-private` には置きません。
 トークンファイルに
 `phc_` で始まるプロジェクトトークンを 1 行で保存してから LaunchAgent を設置します。
 
 ```sh
 cp deploy/launchd/com.y-writings.telemetry.plist "$agent"
 plutil -replace ProgramArguments.0 -string "$install_dir/telemetry-collector" "$agent"
-plutil -replace ProgramArguments.2 -string "$install_dir/collector.json" "$agent"
+plutil -replace ProgramArguments.2 -string "$config_dir/collector.json" "$agent"
 plutil -replace ProgramArguments.4 -string "$install_dir/pending.sqlite" "$agent"
-plutil -replace ProgramArguments.6 -string "$token_dir/posthog-token" "$agent"
+plutil -replace ProgramArguments.6 -string "$config_dir/posthog-token" "$agent"
 plutil -lint "$agent"
 launchctl bootstrap "gui/$(id -u)" "$agent"
-launchctl print "gui/$(id -u)/com.y-writings.telemetry"
+launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
 ```
 
 稼働中の設定を変更した場合は、`launchctl bootout "gui/$(id -u)" "$agent"` と
@@ -82,25 +85,51 @@ launchctl print "gui/$(id -u)/com.y-writings.telemetry"
 新しいキューファイルを指定します。無効化後に残ったイベントの扱いは
 [プライバシー](privacy.md)を参照してください。
 
-### 既存インストールのトークン移行
+### 既存環境の移行
 
-従来の場所にトークンがある場合は、更新したリポジトリで次を一度実行します。
-トークン値を入力し直したり、LaunchAgent を手で編集したりする必要はありません。
+1. telemetry と WindowNest のレビュー済み変更を両方マージし、両リポジトリを更新します。
+   それまではファイルの移行、再インストール、再ビルドを行いません。
+2. Mac の所有者が WindowNest を終了し、設定の編集を止めます。下記の確認コマンドで
+   サービスのロード状態を記録してから、telemetry のルートで次を実行します。
+
+   ```sh
+   mise run migrate-token
+   ```
+
+3. 移行後に下記の確認を行い、更新した WindowNest を再ビルド・再インストールして起動します。
+   Collector は再インストール不要です。両者とも旧設定へのフォールバックはありません。
+
+タスク名は従来と同じです。`~/Library/Application Support/telemetry/` から
+`posthog-token` と `collector.json` を `~/.config/yororaji/telemetry/` に移し、
+既存 LaunchAgent の `--token-file` と `--config` だけを書き換えます。
+実行ファイル、`pending.sqlite`、ログなどは元の場所に残ります。
+ロード済みの場合だけ再ロードし、未ロードなら起動しません。
+片方だけ移行済みでも実行できます。新旧が同一内容なら新側を残し、異なる場合は停止します。
+
+ロード状態は移行前後で同じことを確認します。終了コード 0 はロード済み、
+113 は未ロードです。それ以外は状態を確認できていません。
 
 ```sh
-mise run migrate-token
+launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
+echo "$?"
 ```
 
-タスクは旧・新ファイルを確認し、新規配置は上書きせず、既存 LaunchAgent の
-`--token-file` の引数だけを標準パスに更新します。既にロード済みのサービスは
-新しい設定で再ロードし、停止していたサービスは起動しません。処理に成功したら
-旧ファイルを削除します。両方のファイルが別の内容の場合は変更せず停止します。
-再ロードの失敗時は可能な限り以前の設定と起動状態に戻します。復旧に失敗した場合も
-トークンは削除しません。再実行すると同一内容の旧ファイルの整理もできます。
+移行後は内容を表示せず、両ファイルの権限が 600 で、設置済みの plist が有効かを確認します。
 
-Collector の実行ファイル、`collector.json`、既存の SQLite キューは移動しません。
-`--token-file` は明示的な設定（テストなど）にも利用できますが、標準の LaunchAgent には
-旧パスへのフォールバックを設けません。
+```sh
+config_dir="$HOME/.config/yororaji/telemetry"
+stat -f '%Lp' "$config_dir/posthog-token" "$config_dir/collector.json"
+agent="$HOME/Library/LaunchAgents/com.y-writings.telemetry.plist"
+if test -f "$agent"; then plutil -lint "$agent"; fi
+```
+
+失敗した場合は WindowNest の更新を止めます。タスクは元のファイル、plist、
+ロード状態の復元を試みます。新旧のファイルを削除・上書きせず、所有者、権限、
+リンク、独自パス、競合を手元で確認してください。欠落や競合があれば所有者が
+バックアップと照合して正しい版を確保してから同じコマンドを再実行します。
+復元も失敗した場合は両方の場所を保全し、plist の参照先とファイルを復旧してください。
+再実行後も元はロード済みだったサービスが未ロードなら、所有者が上記の
+`launchctl bootstrap` で戻し、状態を再確認します。値や生の出力は共有しません。
 
 ## 実プロジェクトでの検証
 

@@ -8,7 +8,7 @@
     <array>
         <string>/ABSOLUTE/PATH/telemetry-collector</string>
         <string>--config</string>
-        <string>/ABSOLUTE/PATH/collector.json</string>
+        <string>/ABSOLUTE/HOME/.config/yororaji/telemetry/collector.json</string>
         <string>--queue</string>
         <string>/ABSOLUTE/PATH/pending.sqlite</string>
         <string>--token-file</string>

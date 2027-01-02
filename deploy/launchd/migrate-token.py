@@ -1,12 +1,15 @@
-"""Move the existing Collector token and update only its installed LaunchAgent."""
+"""Move the Collector token and config and update only its installed LaunchAgent."""
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import plistlib
+import pwd
 import stat
 import subprocess
 import sys
 import tempfile
+from typing import Optional
 
 LABEL = "com.y-writings.telemetry"
 
@@ -15,36 +18,81 @@ class MigrationError(Exception):
     pass
 
 
-def token_info(path):
+def inspect_path(path, directory=False):
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or not 0 < info.st_size <= 4096:
-        raise MigrationError("Expected a nonempty, owner-owned regular token file.")
+    if stat.S_ISLNK(info.st_mode):
+        raise MigrationError("Paths must not contain symlink aliases.")
+    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise MigrationError("Check ownership and group/other write permissions.")
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise MigrationError("Expected a directory without symlink aliases.")
+        if os.path.lexists(path / ".git"):
+            raise MigrationError("Do not migrate files inside a Git checkout.")
+    elif not stat.S_ISREG(info.st_mode) or not info.st_size:
+        raise MigrationError("Expected a nonempty regular file without symlinks.")
     return info
 
 
-def private_directory(home, directory):
-    # Never put a real token in a repository, including through a symlink.
-    if (home / ".git").exists():
-        raise MigrationError("The token destination is inside a Git checkout.")
-    current = home
-    for part in directory.relative_to(home).parts:
-        current = current / part
-        if current.is_symlink():
-            raise MigrationError("The token destination must not traverse a symlink.")
-        current.mkdir(mode=0o700, exist_ok=True)
-        if (current / ".git").exists():
-            raise MigrationError("The token destination is inside a Git checkout.")
-    if directory.stat().st_uid != os.getuid():
-        raise MigrationError("The token directory must be owned by the current user.")
-    directory.chmod(0o700)
+@dataclass
+class Move:
+    old: Path
+    new: Path
+    source: Optional[os.stat_result]
+    target: Optional[os.stat_result]
+    created: bool = False
+    removed: bool = False
+
+    def stage(self):
+        if self.target:
+            self.new.chmod(0o600)
+        else:
+            self.old.chmod(0o600)
+            # Both paths are on the home volume. Never overwrite a destination.
+            os.link(self.old, self.new, follow_symlinks=False)
+            self.created = True
+
+    def restore_source(self):
+        if self.removed:
+            if not os.path.samestat(self.target or self.source, self.new.lstat()):
+                raise MigrationError("Destination changed during rollback.")
+            if self.target and not os.path.samestat(self.source, self.target):
+                with self.old.open("xb") as stream:
+                    stream.write(self.new.read_bytes())
+                    os.fchmod(stream.fileno(), stat.S_IMODE(self.source.st_mode))
+            else:
+                os.link(self.new, self.old, follow_symlinks=False)
+        if self.source and os.path.samestat(self.source, self.old.lstat()):
+            self.old.chmod(stat.S_IMODE(self.source.st_mode))
+        if self.target and os.path.samestat(self.target, self.new.lstat()):
+            self.new.chmod(stat.S_IMODE(self.target.st_mode))
+
+
+def plan(old, new, name):
+    source, target = inspect_path(old), inspect_path(new)
+    if not source and not target:
+        raise MigrationError(f"No existing {name}; follow the new installation procedure.")
+    # Allow a link pair left by an interrupted migration, but no unrelated aliases.
+    shared = source and target and os.path.samestat(source, target)
+    for info in (source, target):
+        if info and info.st_nlink != (2 if shared else 1):
+            raise MigrationError(f"Unexpected hard link to the {name}.")
+        if info and name == "token" and info.st_size > 4096:
+            raise MigrationError("Token exceeds the Collector size limit.")
+    if source and target and not shared and old.read_bytes() != new.read_bytes():
+        raise MigrationError(f"Both {name} files exist and differ; neither was changed.")
+    return Move(old, new, source, target)
 
 
 def launchctl(*args):
-    return subprocess.run(["launchctl", *args], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    code = subprocess.run(["/bin/launchctl", *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    if args[0] == "print" and code not in (0, 113):
+        raise MigrationError("Cannot determine the launchd service state.")
+    return code == 0
 
 
 def replace_plist(path, contents, mode):
@@ -59,69 +107,69 @@ def replace_plist(path, contents, mode):
         temporary.unlink(missing_ok=True)
 
 
-def agent_update(agent, old, new):
-    try:
-        info = agent.lstat()
-    except FileNotFoundError:
+def agent_update(agent, moves):
+    info = inspect_path(agent)
+    if not info:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-        raise MigrationError("Expected an owner-owned regular LaunchAgent plist.")
+    if info.st_nlink != 1:
+        raise MigrationError("Unexpected hard link to the LaunchAgent.")
     original = agent.read_bytes()
     settings = plistlib.loads(original)
     args = settings.get("ProgramArguments", [])
-    if settings.get("Label") != LABEL or not isinstance(args, list) or args.count("--token-file") != 1:
-        raise MigrationError("Installed LaunchAgent does not have the expected token argument.")
-    index = args.index("--token-file") + 1
-    if index >= len(args) or args[index] not in (str(old), str(new)):
-        raise MigrationError("Installed LaunchAgent has a custom token path; no files changed.")
-    if args[index] == str(new):
-        return (original, original, stat.S_IMODE(info.st_mode))
-    args[index] = str(new)
+    if settings.get("Label") != LABEL or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise MigrationError("Unexpected LaunchAgent settings.")
+    changed = False
+    for flag, name, move in zip(("--token-file", "--config"), ("token", "config"), moves):
+        flags = [a for a in args if a.split("=", 1)[0].lstrip("-") == flag[2:]]
+        if flags != [flag]:
+            raise MigrationError(f"Expected one {flag} argument.")
+        index = args.index(flag) + 1
+        if index >= len(args) or args[index] not in (str(move.old), str(move.new)):
+            raise MigrationError(f"Installed LaunchAgent has a custom {name} path; no files changed.")
+        if args[index] == str(move.old):
+            changed = True
+            args[index] = str(move.new)
     fmt = plistlib.FMT_BINARY if original.startswith(b"bplist") else plistlib.FMT_XML
-    return (original, plistlib.dumps(settings, fmt=fmt, sort_keys=False), stat.S_IMODE(info.st_mode))
+    revised = plistlib.dumps(settings, fmt=fmt, sort_keys=False) if changed else original
+    return original, revised, stat.S_IMODE(info.st_mode)
 
 
 def migrate(home, control=launchctl):
-    home = Path(home).resolve()
-    old = home / "Library/Application Support/telemetry/posthog-token"
-    new = home / ".config/yororaji/telemetry/posthog-token"
+    home = Path(home)
+    if not home.is_absolute() or home.resolve() != home:
+        raise MigrationError("Expected the owner's absolute home directory without aliases.")
+    old = home / "Library/Application Support/telemetry"
+    new = home / ".config/yororaji/telemetry"
     agent = home / "Library/LaunchAgents" / f"{LABEL}.plist"
-    # Check the destination before reading or writing a token through it.
-    for path in (new.parent, new.parent.parent, new.parent.parent.parent):
-        if path.is_symlink():
-            raise MigrationError("The token destination must not traverse a symlink.")
-    old_info, new_info = token_info(old), token_info(new)
-    if old_info is None and new_info is None:
-        raise MigrationError("No existing token; follow the new installation procedure.")
-    if old_info and new_info:
-        if old.resolve() == new.resolve():
-            raise MigrationError("Old and new paths alias the same directory entry; no files changed.")
-        if old.read_bytes() != new.read_bytes():
-            raise MigrationError("Both token files exist and differ; neither was changed.")
-    update = agent_update(agent, old, new)
-    private_directory(home, new.parent)
+    inspect_path(home, directory=True)
+    for parent in (old, new, agent.parent):
+        current = home
+        for part in parent.relative_to(home).parts:
+            current /= part
+            inspect_path(current, directory=True)
+    if old.exists() and new.exists() and old.samefile(new):
+        raise MigrationError("The source and destination directories are aliases.")
+    moves = [plan(old / filename, new / filename, name)
+             for filename, name in (("posthog-token", "token"), ("collector.json", "config"))]
+    update = agent_update(agent, moves)
     domain = f"gui/{os.getuid()}"
     service = f"{domain}/{LABEL}"
     if not control("print", domain):
         raise MigrationError("Cannot inspect the current GUI launchd domain.")
-    running = control("print", service)
-    if running and update is None:
+    loaded = control("print", service)
+    if loaded and not update:
         raise MigrationError("The service is loaded but its expected LaunchAgent plist is missing.")
 
-    if new_info:
-        new.chmod(0o600)
-    if not old_info and (update is None or update[0] == update[1]):
-        return "Token already at the standard path."
-
-    created = stopped = changed = False
+    stopped = changed = False
+    directory = inspect_path(new, directory=True)
     try:
-        if not new_info:
-            old.chmod(0o600)
-            # A hard link is non-overwriting and keeps the original until the
-            # LaunchAgent is ready. Both standard paths are on the user's home volume.
-            os.link(old, new, follow_symlinks=False)
-            created = True
-        if running:
+        new.mkdir(mode=0o700, parents=True, exist_ok=True)
+        new.chmod(0o700)
+        for move in moves:
+            move.stage()
+        if not any(move.source for move in moves) and (not update or update[0] == update[1]):
+            return "Token and config already at the standard paths."
+        if loaded:
             if not control("bootout", service):
                 raise MigrationError("Could not stop the loaded Collector.")
             stopped = True
@@ -129,29 +177,34 @@ def migrate(home, control=launchctl):
             replace_plist(agent, update[1], update[2])
             changed = True
         if stopped and not control("bootstrap", domain, str(agent)):
-            raise MigrationError("Could not restart the Collector with the standard token path.")
-    except (OSError, MigrationError):
-        # The old file has not been unlinked. Restore the previous plist and
-        # loaded/stopped state before discarding a link made by this attempt.
+            raise MigrationError("Could not reload the Collector.")
+        for move in moves:
+            if move.source:
+                if (not os.path.samestat(move.source, move.old.lstat())
+                        or not os.path.samestat(move.target or move.source, move.new.lstat())
+                        or move.old.read_bytes() != move.new.read_bytes()):
+                    raise MigrationError("Files changed during migration; check both locations.")
+                move.old.unlink()
+                move.removed = True
+    except (OSError, MigrationError, KeyboardInterrupt):
         try:
             if stopped and control("print", service) and not control("bootout", service):
                 raise MigrationError("Could not unload the failed service.")
+            for move in moves:
+                move.restore_source()
             if changed:
                 replace_plist(agent, update[0], update[2])
             if stopped and not control("bootstrap", domain, str(agent)):
                 raise MigrationError("Could not restore the previous service.")
-            if created:
-                new.unlink()
+            for move in moves:
+                if move.created and os.path.samestat(move.source, move.new.lstat()):
+                    move.new.unlink()
+            if directory:
+                new.chmod(stat.S_IMODE(directory.st_mode))
         except (OSError, MigrationError):
-            raise MigrationError("Migration stopped and rollback could not finish; token files retained for recovery.") from None
+            raise MigrationError("Migration stopped and rollback could not finish; retain files for recovery.") from None
         raise
-
-    if old_info:
-        try:
-            old.unlink()
-        except OSError:
-            raise MigrationError("New path is ready, but the identical old file could not be removed; retry migration.") from None
-    return "Token migrated; LaunchAgent updated where installed."
+    return "Token and config migrated; LaunchAgent updated where installed."
 
 
 def main():
@@ -160,11 +213,14 @@ def main():
         return 1
     os.umask(0o077)
     try:
-        print(migrate(Path.home()))
+        home = Path.home()
+        if home != Path(pwd.getpwuid(os.getuid()).pw_dir):
+            raise MigrationError("Run as the owner with the standard home directory.")
+        print(migrate(home))
     except MigrationError as error:
         print(f"STOP: {error}", file=sys.stderr)
         return 1
-    except (OSError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException):
+    except (Exception, KeyboardInterrupt):  # Parser and OS errors can include private input.
         print("STOP: could not complete local migration; check file ownership, paths and LaunchAgent.", file=sys.stderr)
         return 1
     return 0
