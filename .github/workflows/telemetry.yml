@@ -23,4 +23,5 @@ jobs:
       - run: go test -race ./...
       - run: python schema/generate_sdk_rules.py --check
       - run: python tests/integration/collector_test.py
+      - run: python -m unittest discover -s tests -p test_migrate_token.py
       - run: plutil -lint deploy/launchd/com.y-writings.telemetry.plist

@@ -1,2 +1,6 @@
 # This TOML file contains project-specific settings.
 # Add project-specific information here.
+
+[tasks.migrate-token]
+description = "Migrate the installed Collector token to the standard private path"
+run = "python3 -I deploy/launchd/migrate-token.py"

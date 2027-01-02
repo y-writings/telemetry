@@ -48,18 +48,22 @@ US/EU に合わせて `posthog_region` を指定します。Product Analytics �
 
 ```sh
 install_dir="$HOME/Library/Application Support/telemetry"
+token_dir="$HOME/.config/yororaji/telemetry"
 agent="$HOME/Library/LaunchAgents/com.y-writings.telemetry.plist"
 umask 077
-mkdir -p "$install_dir" "$HOME/Library/LaunchAgents"
+mkdir -p "$install_dir" "$token_dir" "$HOME/Library/LaunchAgents"
+chmod 700 "$token_dir"
 go build -o "$install_dir/telemetry-collector" ./collector/cmd/telemetry-collector
 cp -n config/collector.example.json "$install_dir/collector.json"
-touch "$install_dir/posthog-token"
-chmod 600 "$install_dir/posthog-token"
+touch "$token_dir/posthog-token"
+chmod 600 "$token_dir/posthog-token"
 open -t "$install_dir/collector.json"
-open -t "$install_dir/posthog-token"
+open -t "$token_dir/posthog-token"
 ```
 
-設定で使用するアプリとラベル、端末 ID を登録します。トークンファイルに
+設定で使用するアプリとラベル、端末 ID を登録します。トークンの標準配置は
+`~/.config/yororaji/telemetry/posthog-token` です。Git 管理する `infra-config-private` には置きません。
+トークンファイルに
 `phc_` で始まるプロジェクトトークンを 1 行で保存してから LaunchAgent を設置します。
 
 ```sh
@@ -67,7 +71,7 @@ cp deploy/launchd/com.y-writings.telemetry.plist "$agent"
 plutil -replace ProgramArguments.0 -string "$install_dir/telemetry-collector" "$agent"
 plutil -replace ProgramArguments.2 -string "$install_dir/collector.json" "$agent"
 plutil -replace ProgramArguments.4 -string "$install_dir/pending.sqlite" "$agent"
-plutil -replace ProgramArguments.6 -string "$install_dir/posthog-token" "$agent"
+plutil -replace ProgramArguments.6 -string "$token_dir/posthog-token" "$agent"
 plutil -lint "$agent"
 launchctl bootstrap "gui/$(id -u)" "$agent"
 launchctl print "gui/$(id -u)/com.y-writings.telemetry"
@@ -77,6 +81,26 @@ launchctl print "gui/$(id -u)/com.y-writings.telemetry"
 再度の `bootstrap` で読み直します。別の PostHog プロジェクトへ切り替える場合は
 新しいキューファイルを指定します。無効化後に残ったイベントの扱いは
 [プライバシー](privacy.md)を参照してください。
+
+### 既存インストールのトークン移行
+
+従来の場所にトークンがある場合は、更新したリポジトリで次を一度実行します。
+トークン値を入力し直したり、LaunchAgent を手で編集したりする必要はありません。
+
+```sh
+mise run migrate-token
+```
+
+タスクは旧・新ファイルを確認し、新規配置は上書きせず、既存 LaunchAgent の
+`--token-file` の引数だけを標準パスに更新します。既にロード済みのサービスは
+新しい設定で再ロードし、停止していたサービスは起動しません。処理に成功したら
+旧ファイルを削除します。両方のファイルが別の内容の場合は変更せず停止します。
+再ロードの失敗時は可能な限り以前の設定と起動状態に戻します。復旧に失敗した場合も
+トークンは削除しません。再実行すると同一内容の旧ファイルの整理もできます。
+
+Collector の実行ファイル、`collector.json`、既存の SQLite キューは移動しません。
+`--token-file` は明示的な設定（テストなど）にも利用できますが、標準の LaunchAgent には
+旧パスへのフォールバックを設けません。
 
 ## 実プロジェクトでの検証
 
