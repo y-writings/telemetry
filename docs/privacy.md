@@ -33,5 +33,6 @@ Collector も停止する場合は、設定の `enabled` を `false` にして L
 削除してから再開してください。実行中の Collector は設定された期間を過ぎると
 自動でイベントを削除します。PostHog 側の保存期間はプロジェクトでも確認してください。
 
-PostHog のプロジェクトトークンは Collector だけに配置します。
+PostHog のプロジェクトトークンは Collector だけに配置します。標準の配置・旧ファイルの移行は
+[Collector の運用手順](architecture.md#macos-の-launchagent) に従います。
 AI 分析用の認証はプロジェクトの読み取りに制限し、アプリやキューと共有しません。
