@@ -96,7 +96,10 @@ launchctl print "gui/$(id -u)/com.y-writings.telemetry" >/dev/null 2>&1
    mise run migrate-token
    ```
 
-3. 移行後に下記の確認を行い、更新した WindowNest を再ビルド・再インストールして起動します。
+3. 新旧どちらにもトークンと設定がない場合は、終了コード 0 で `SKIP` と表示されます。
+   新規インストールの手順に進んでください。移行済みの場合も `SKIP` で終了し、
+   サービスには触れません。
+4. 移行後に下記の確認を行い、更新した WindowNest を再ビルド・再インストールして起動します。
    Collector は再インストール不要です。両者とも旧設定へのフォールバックはありません。
 
 タスク名は従来と同じです。`~/Library/Application Support/telemetry/` から

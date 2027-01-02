@@ -72,8 +72,64 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual([x[0] for x in control.calls], ["print", "print", "bootout", "bootstrap"])
         self.assertTrue(control.loaded)
         control.calls.clear()
+        self.old.parent.chmod(0o777)
+        with patch.object(Path, "chmod", side_effect=AssertionError):
+            self.assertIn("SKIP:", m.migrate(self.home, control))
+        self.assertFalse(control.calls)
+
+    def test_empty_install_ignores_unrelated_paths(self):
+        self.old.unlink()
+        self.config.unlink()
+        self.agent.write_bytes(b"unrelated")
+        (self.home / ".config").symlink_to(self.home / "missing")
+        control = Control()
+        self.assertIn("SKIP:", m.migrate(self.home, control))
+        self.assertFalse(control.calls)
+        self.assertFalse(self.new.parent.exists())
+
+    def test_completed_files_still_repair_stale_agent(self):
+        self.new.parent.mkdir(parents=True)
+        self.old.rename(self.new)
+        self.config.rename(self.target)
+        control = Control()
         m.migrate(self.home, control)
-        self.assertEqual([x[0] for x in control.calls], ["print", "print"])
+        args = plistlib.loads(self.agent.read_bytes())["ProgramArguments"]
+        self.assertEqual((args[2], args[6]), (str(self.target), str(self.new)))
+        self.assertTrue(control.loaded)
+        self.assertEqual([x[0] for x in control.calls], ["print", "print", "bootout", "bootstrap"])
+
+    def test_missing_plist_blocks_removal_for_loaded_service(self):
+        self.agent.unlink()
+        with self.assertRaisesRegex(m.MigrationError, "loaded"):
+            m.migrate(self.home, Control())
+        self.assertTrue(self.old.exists())
+        self.assertFalse(self.new.exists())
+
+    def test_token_over_collector_limit_stops_before_reload(self):
+        self.old.write_bytes(b"x" * 4097)
+        control = Control()
+        with self.assertRaisesRegex(m.MigrationError, "4096"):
+            m.migrate(self.home, control)
+        self.assertFalse(control.calls)
+
+    def test_files_at_destination_can_be_secured_without_launchctl(self):
+        self.agent.unlink()
+        self.new.parent.mkdir(parents=True)
+        self.old.rename(self.new)
+        self.config.rename(self.target)
+        control = Control(loaded=False)
+        m.migrate(self.home, control)
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(control.calls)
+
+    def test_source_checkout_and_linked_plist_backup_are_preserved(self):
+        (self.old.parent / ".git").mkdir()
+        backup = self.home / "backup.plist"
+        os.link(self.agent, backup)
+        original = backup.read_bytes()
+        m.migrate(self.home, Control())
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertNotEqual(self.agent.read_bytes(), original)
 
     def test_stopped_service_stays_stopped(self):
         control = Control(loaded=False)
